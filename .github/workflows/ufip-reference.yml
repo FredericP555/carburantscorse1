@@ -1,0 +1,158 @@
+name: UFIP reference v1 (isolated)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ufip-reference.yml'
+      - 'scripts/ufip_reference.py'
+      - 'tests/test_ufip_reference.py'
+      - 'docs/ufip-reference-v1.md'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ufip-reference.yml'
+      - 'scripts/ufip_reference.py'
+      - 'tests/test_ufip_reference.py'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'seed = synchronize from validated C1 release; live = explicit UFIP collection'
+        type: choice
+        options: [seed, live]
+        default: seed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ufip-reference-v1-${{ github.event_name == 'pull_request' && github.ref || 'writer' }}
+  cancel-in-progress: false
+
+env:
+  PYTHONPATH: .:scripts
+  REF_BRANCH: ufip-reference-v1
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.build.outputs.changed }}
+      parent: ${{ steps.build.outputs.parent }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12.14'
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - run: python -m pip install --disable-pip-version-check -r requirements.lock.txt
+      - name: Reference regression tests (no UFIP request)
+        run: python -m unittest discover -s tests -p test_ufip_reference.py -v
+      - name: Validate isolated reference against real C1 release or explicit live input
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_MODE: ${{ inputs.mode || 'seed' }}
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ufip-candidate" "$RUNNER_TEMP/ufip-previous" "$RUNNER_TEMP/ufip-seed"
+          parent=$(git ls-remote --heads origin "refs/heads/$REF_BRANCH" | cut -f1)
+          args=()
+          if [ -n "$parent" ]; then
+            git fetch --no-tags --depth=1 origin "$parent"
+            for name in ufip-reference.json rotterdam_gazole_observed.csv rotterdam_gazole_daily.csv; do
+              git show "$parent:$name" > "$RUNNER_TEMP/ufip-previous/$name"
+            done
+            python scripts/ufip_reference.py verify --out "$RUNNER_TEMP/ufip-previous"
+            args+=(--previous "$RUNNER_TEMP/ufip-previous" --parent "$parent")
+          fi
+          echo "parent=$parent" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = push ] && [ -n "$parent" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Reference already initialized; no automatic collection or write."
+            exit 0
+          fi
+          if [ "$REQUEST_MODE" = seed ]; then
+            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,publishedAt --jq '[.[] | select(.tagName | startswith("a4c-v2-shared-"))] | sort_by(.publishedAt) | reverse | .[0].tagName // ""')
+            test -n "$tag"
+            for name in rotterdam_gazole_observed.csv rotterdam_gazole_daily.csv official_13_20.meta.json; do
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/ufip-seed"
+            done
+            args+=(--source-dir "$RUNNER_TEMP/ufip-seed" --tag "$tag")
+          elif [ "$REQUEST_MODE" = live ] && [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            args+=(--run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT")
+          else
+            echo "Unsupported reference mode" >&2
+            exit 1
+          fi
+          python scripts/ufip_reference.py "$REQUEST_MODE" --out "$RUNNER_TEMP/ufip-candidate" --decision "$RUNNER_TEMP/ufip-decision" "${args[@]}"
+          echo "changed=$(cat "$RUNNER_TEMP/ufip-decision")" >> "$GITHUB_OUTPUT"
+      - name: Preserve validated candidate
+        if: steps.build.outputs.changed == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ufip-reference-candidate
+          path: ${{ runner.temp }}/ufip-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-reference:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.prepare.outputs.changed == 'true'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12.14'
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - run: python -m pip install --disable-pip-version-check -r requirements.lock.txt
+      - name: Verify and publish only to the dedicated reference branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_PARENT: ${{ needs.prepare.outputs.parent }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$REF_BRANCH" = ufip-reference-v1
+          target="$RUNNER_TEMP/ufip-publish"
+          mkdir -p "$target"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ufip-reference-candidate --dir "$target"
+          python scripts/ufip_reference.py verify --out "$target"
+          actual=$(git ls-remote --heads origin "refs/heads/$REF_BRANCH" | cut -f1)
+          test "$actual" = "$EXPECTED_PARENT"
+          EXPECTED_PARENT="$EXPECTED_PARENT" TARGET="$target" python - <<'PY'
+          import json, os
+          from pathlib import Path
+          meta=json.loads((Path(os.environ["TARGET"])/"ufip-reference.json").read_text())
+          assert (meta["previous_commit"] or "") == os.environ["EXPECTED_PARENT"]
+          PY
+          # Build a tree with only three reference files, without touching main or a release.
+          entries="$RUNNER_TEMP/ufip-tree"
+          : > "$entries"
+          for name in rotterdam_gazole_daily.csv rotterdam_gazole_observed.csv ufip-reference.json; do
+            blob=$(git hash-object -w "$target/$name")
+            printf '100644 blob %s\t%s\n' "$blob" "$name" >> "$entries"
+          done
+          tree=$(git mktree < "$entries")
+          parents=()
+          if [ -n "$actual" ]; then
+            git fetch --no-tags --depth=1 origin "$actual"
+            parents=(-p "$actual")
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          commit=$(git commit-tree "$tree" "${parents[@]}" -m "Validated UFIP reference: run $GITHUB_RUN_ID")
+          git push origin "$commit:refs/heads/$REF_BRANCH"
+          test "$(git ls-remote --heads origin "refs/heads/$REF_BRANCH" | cut -f1)" = "$commit"
+          echo "Independent UFIP reference published: $commit"
