@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +11,7 @@ from a4c_common.ufip import expand_daily
 from scripts.ufip_reference import (START, ANCHORS, OBS, DAILY, MANIFEST,
     prepare, verify, compare_history, read_observed)
 from scripts.rotterdam_corse_shared_v2 import shared_metadata
+from scripts.fetch_ufip import CALIBRATION_HISTORY_START
 
 
 class ReferenceTests(unittest.TestCase):
@@ -96,6 +97,34 @@ class ReferenceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 prepare("live", self.root / "live", old, "a"*40, run="123/1")
         self.assertEqual(snapshot, {p.name: p.read_bytes() for p in old.iterdir()})
+
+    def test_live_append_without_history_change(self):
+        old = self.bootstrap()
+        new = pd.concat([self.frame, pd.DataFrame({"date": [date(2026, 6, 4)], "rotterdam_eur_l": [.81]})], ignore_index=True)
+        with patch("scripts.ufip_reference.fetch_rotterdam_with_retries", return_value=new) as fetch:
+            out = self.root / "live"
+            self.assertTrue(prepare("live", out, old, "a"*40, run="123/1"))
+            self.assertEqual(fetch.call_args.args[0], START)
+        self.assertEqual(verify(out)["last_observed"], "2026-06-04")
+        self.assertEqual(verify(out)["source"]["kind"], "ufip-live")
+
+    def test_year_rollover_seed_retains_early_history(self):
+        old = self.bootstrap()
+        new = pd.concat([self.frame[self.frame.date >= CALIBRATION_HISTORY_START],
+                         pd.DataFrame({"date": [CALIBRATION_HISTORY_START, date(2027, 1, 4)],
+                                       "rotterdam_eur_l": [.79, .81]})], ignore_index=True).sort_values("date")
+        new.to_csv(self.src / OBS, index=False)
+        expand_daily(new, CALIBRATION_HISTORY_START, date(2027, 1, 4)).to_csv(self.src / DAILY, index=False)
+        (self.src / "official_13_20.meta.json").write_text(json.dumps({"rotterdam": shared_metadata(self.src / OBS, self.src / DAILY)}))
+        with patch("scripts.ufip_reference.datetime") as clock:
+            clock.now.return_value = datetime(2027, 1, 5, tzinfo=timezone.utc)
+            out = self.root / "rollover"
+            self.assertTrue(prepare("seed", out, old, "a"*40, self.src, "a4c-v2-shared-2027-test"))
+            self.assertEqual(verify(out)["first_observed"], "2026-01-01")
+            self.assertEqual(verify(out)["last_observed"], "2027-01-04")
+            self.assertEqual(compare_history(read_observed(old), read_observed(out)), 2)
+            with self.assertRaises(ValueError):
+                prepare("seed", self.root / "no-prior", None, None, self.src, "a4c-v2-shared-2027-test")
 
     def test_reject_false_observation_flag(self):
         frame = pd.read_csv(self.src / DAILY)

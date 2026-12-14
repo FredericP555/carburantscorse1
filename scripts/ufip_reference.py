@@ -13,7 +13,7 @@ import shutil
 import pandas as pd
 
 from a4c_common.ufip import expand_daily, ROTTERDAM_MIN_EUR_L, ROTTERDAM_MAX_EUR_L
-from scripts.fetch_ufip import fetch_rotterdam_with_retries
+from scripts.fetch_ufip import CALIBRATION_HISTORY_START, fetch_rotterdam_with_retries
 from scripts.rotterdam_corse_shared_v2 import shared_metadata
 
 START = date(2026, 1, 1)
@@ -27,7 +27,7 @@ BRANCH = "ufip-reference-v1"
 COLS = ["date", "rotterdam_eur_l"]
 
 
-def read_observed(folder: Path) -> pd.DataFrame:
+def read_observed(folder: Path, start: date = START) -> pd.DataFrame:
     raw = pd.read_csv(folder / OBS, dtype={"date": str})
     if list(raw.columns) != COLS or raw.empty:
         raise ValueError("Invalid observed schema")
@@ -36,7 +36,7 @@ def read_observed(folder: Path) -> pd.DataFrame:
         raise ValueError("Invalid or duplicate observation dates")
     if raw.date.tolist() != dates.dt.strftime("%Y-%m-%d").tolist():
         raise ValueError("Noncanonical observation dates")
-    if dates.iloc[0].date() != START or not ANCHORS.issubset(set(raw.date)):
+    if dates.iloc[0].date() != start or not ANCHORS.issubset(set(raw.date)):
         raise ValueError("Incomplete 2026 calibration history")
     values = pd.to_numeric(raw.rotterdam_eur_l, errors="raise")
     if not values.between(ROTTERDAM_MIN_EUR_L, ROTTERDAM_MAX_EUR_L).all():
@@ -46,8 +46,8 @@ def read_observed(folder: Path) -> pd.DataFrame:
     return raw
 
 
-def validate_series(folder: Path) -> tuple[pd.DataFrame, date]:
-    observed = read_observed(folder)
+def validate_series(folder: Path, start: date = START) -> tuple[pd.DataFrame, date]:
+    observed = read_observed(folder, start)
     daily = pd.read_csv(folder / DAILY, dtype={"date": str})
     if list(daily.columns) != COLS + ["rotterdam_observed", "rotterdam_carried"] or daily.empty:
         raise ValueError("Invalid daily schema")
@@ -57,7 +57,7 @@ def validate_series(folder: Path) -> tuple[pd.DataFrame, date]:
     for flag in ("rotterdam_observed", "rotterdam_carried"):
         if not pd.api.types.is_bool_dtype(daily[flag]) or daily[flag].isna().any():
             raise ValueError("Invalid daily observation flags")
-    expected = expand_daily(observed, START, end)
+    expected = expand_daily(observed, start, end)
     expected["date"] = expected.date.astype(str)
     pd.testing.assert_frame_equal(daily, expected, check_dtype=False, rtol=1e-12, atol=1e-12)
     return observed, end
@@ -102,10 +102,18 @@ def compare_history(old: pd.DataFrame, new: pd.DataFrame) -> int:
     return len(candidate) - len(previous)
 
 
-def seed(source_dir: Path, tag: str, out: Path) -> None:
+def seed(source_dir: Path, tag: str, out: Path, previous: Path | None = None) -> None:
     if not tag.startswith("a4c-v2-shared-"):
         raise ValueError("Wrong bootstrap release namespace")
-    frame, _ = validate_series(source_dir)
+    calendar = pd.read_csv(source_dir / DAILY, usecols=["date"], dtype={"date": str})
+    if calendar.empty:
+        raise ValueError("Empty C1 release calendar")
+    start = date.fromisoformat(calendar.date.iloc[0])
+    if start not in {START, CALIBRATION_HISTORY_START}:
+        raise ValueError("Unexpected C1 release history window")
+    frame, end = validate_series(source_dir, start)
+    if start != START and (previous is None or end.year < 2027):
+        raise ValueError("Shortened C1 window requires an existing full reference and a later year")
     supplied = json.loads((source_dir / "official_13_20.meta.json").read_text(encoding="utf-8"))["rotterdam"]
     computed = shared_metadata(source_dir / OBS, source_dir / DAILY)
     for key in ("provider", "reference_source", "unit", "smoothing", "series",
@@ -113,8 +121,17 @@ def seed(source_dir: Path, tag: str, out: Path) -> None:
                 "daily_asset", "observed_sha256", "daily_sha256", "corsica_calibration"):
         if supplied.get(key) != computed[key]:
             raise ValueError(f"C1 release contract or digest mismatch: {key}")
-    for name in (OBS, DAILY):
-        shutil.copyfile(source_dir / name, out / name)
+    if start == START:
+        for name in (OBS, DAILY):
+            shutil.copyfile(source_dir / name, out / name)
+    else:
+        old = read_observed(previous)
+        # From 2027 C1's shared export starts on 2026-04-01. Preserve all earlier
+        # accepted observations and check all overlapping dates and values.
+        compare_history(old[old.date >= start], frame)
+        merged = pd.concat([old[old.date < start], frame], ignore_index=True)
+        merged.to_csv(out / OBS, index=False)
+        expand_daily(merged, START, end).to_csv(out / DAILY, index=False)
 
 
 def prepare(mode: str, out: Path, previous: Path | None, parent: str | None,
@@ -127,7 +144,7 @@ def prepare(mode: str, out: Path, previous: Path | None, parent: str | None,
     if mode == "seed":
         if source_dir is None or tag is None:
             raise ValueError("Missing C1 release input")
-        seed(source_dir, tag, out)
+        seed(source_dir, tag, out, previous)
         provenance = {"kind": "c1-release", "tag": tag}
     elif mode == "live":
         if previous is None:
