@@ -9,7 +9,7 @@ import pandas as pd
 
 from a4c_common.ufip import expand_daily
 from scripts.ufip_reference import (START, ANCHORS, OBS, DAILY, MANIFEST,
-    prepare, verify, compare_history, read_observed)
+    prepare, verify, compare_history, read_observed, select_release_tag)
 from scripts.rotterdam_corse_shared_v2 import shared_metadata
 from scripts.fetch_ufip import CALIBRATION_HISTORY_START
 
@@ -132,3 +132,48 @@ class ReferenceTests(unittest.TestCase):
         frame.to_csv(self.src / DAILY, index=False)
         with self.assertRaises(AssertionError):
             self.bootstrap()
+
+
+class AutomaticSeedTests(unittest.TestCase):
+    @staticmethod
+    def release(tag, published="2026-12-14T21:48:20Z", draft=False, pre=False):
+        return {"tagName": tag, "publishedAt": published,
+                "isDraft": draft, "isPrerelease": pre}
+
+    def test_select_latest_published_production_release(self):
+        old = "a4c-v2-shared-20261214T061232Z-49224536804"
+        latest = "a4c-v2-shared-20261214T214817Z-49400166484"
+        rows = [self.release(latest), self.release(old, "2026-12-14T06:12:37Z"),
+                self.release("a4c-v2-shared-20261215T010000Z-49400166485",
+                             "2026-12-15T01:00:00Z", draft=True),
+                self.release("a4c-v2-shared-20261215T020000Z-49400166486",
+                             "2026-12-15T02:00:00Z", pre=True),
+                self.release("unrelated-release", "2026-12-15T03:00:00Z"),
+                self.release("a4c-v2-shared-20261215T040000Z-49400166487", None)]
+        self.assertEqual(select_release_tag(rows), latest)
+        self.assertEqual(select_release_tag(list(reversed(rows))), latest)
+
+    def test_no_valid_release_is_rejected(self):
+        for rows in ([], [self.release("other")],
+                     [self.release("a4c-v2-shared-20261214T214817Z-49400166484", "invalid")],
+                     [self.release("a4c-v2-shared-20261214T214817Z-49400166484", "2026-12-14T21:48:20")]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                select_release_tag(rows)
+
+    def test_workflow_automatic_seed_is_isolated_and_guarded(self):
+        root = Path(__file__).resolve().parents[1]
+        text = (root / ".github/workflows/ufip-reference.yml").read_text()
+        self.assertIn('workflows: ["Update fuel observatory weekly"]', text)
+        self.assertIn("types: [completed]", text)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", text)
+        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", text)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/update-weekly.yml'", text)
+        self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", text)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.mode || 'seed'", text)
+        self.assertIn("github.event_name != 'pull_request' && needs.prepare.outputs.changed == 'true'", text)
+        self.assertIn('git push origin "$commit:refs/heads/$REF_BRANCH"', text)
+        self.assertNotIn("  schedule:", text)
+        self.assertNotIn("gh workflow run", text)
+        self.assertNotIn("gh release create", text)
+        self.assertNotIn("pages: write", text)
+        self.assertNotIn("git push --force", text)

@@ -14,6 +14,12 @@ on:
       - '.github/workflows/ufip-reference.yml'
       - 'scripts/ufip_reference.py'
       - 'tests/test_ufip_reference.py'
+  # A release created with GITHUB_TOKEN does not reliably trigger a release event.
+  # Observe completion of the existing production workflow instead.
+  workflow_run:
+    workflows: ["Update fuel observatory weekly"]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
       mode:
@@ -35,6 +41,14 @@ env:
 
 jobs:
   prepare:
+    if: >-
+      github.repository == 'FredericP555/carburantscorse1' &&
+      (github.event_name != 'workflow_run' ||
+       (github.ref == 'refs/heads/main' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.path == '.github/workflows/update-weekly.yml' &&
+        github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -54,7 +68,7 @@ jobs:
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUEST_MODE: ${{ inputs.mode || 'seed' }}
+          REQUEST_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'seed' }}
           EVENT: ${{ github.event_name }}
         shell: bash
         run: |
@@ -71,13 +85,13 @@ jobs:
             args+=(--previous "$RUNNER_TEMP/ufip-previous" --parent "$parent")
           fi
           echo "parent=$parent" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT" = push ] && [ -n "$parent" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Reference already initialized; no automatic collection or write."
-            exit 0
-          fi
           if [ "$REQUEST_MODE" = seed ]; then
-            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,publishedAt --jq '[.[] | select(.tagName | startswith("a4c-v2-shared-"))] | sort_by(.publishedAt) | reverse | .[0].tagName // ""')
+            # Read the newest fully published C1 release, not artifacts or code
+            # from the triggering run. This also repairs a missed earlier sync.
+            # A run can fail after publishing its validated release (e.g. Pages).
+            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,publishedAt,isDraft,isPrerelease \
+              | python -c 'import json,sys; from scripts.ufip_reference import select_release_tag; print(select_release_tag(json.load(sys.stdin)))')
+            echo "Selected published C1 release: $tag"
             test -n "$tag"
             for name in rotterdam_gazole_observed.csv rotterdam_gazole_daily.csv official_13_20.meta.json; do
               gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/ufip-seed"
@@ -91,6 +105,14 @@ jobs:
           fi
           python scripts/ufip_reference.py "$REQUEST_MODE" --out "$RUNNER_TEMP/ufip-candidate" --decision "$RUNNER_TEMP/ufip-decision" "${args[@]}"
           echo "changed=$(cat "$RUNNER_TEMP/ufip-decision")" >> "$GITHUB_OUTPUT"
+          {
+            echo '## UFIP reference synchronization'
+            echo "- Mode: $REQUEST_MODE"
+            echo "- Trigger: $EVENT"
+            echo "- Selected C1 release: ${tag:-not applicable}"
+            echo "- Previous reference commit: ${parent:-none}"
+            echo "- New reference required: $(cat "$RUNNER_TEMP/ufip-decision")"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve validated candidate
         if: steps.build.outputs.changed == 'true'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
