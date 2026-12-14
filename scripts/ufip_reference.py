@@ -27,6 +27,30 @@ BRANCH = "ufip-reference-v1"
 COLS = ["date", "rotterdam_eur_l"]
 
 
+def select_release_tag(releases: list[dict]) -> str:
+    """Select the latest published production release, not a draft or prerelease."""
+    candidates = []
+    for item in releases:
+        tag = item.get("tagName")
+        if not isinstance(tag, str) or not re.fullmatch(r"a4c-v2-shared-\d{8}T\d{6}Z-[1-9]\d*", tag):
+            continue
+        if item.get("isDraft") is not False or item.get("isPrerelease") is not False:
+            continue
+        published = item.get("publishedAt")
+        if not isinstance(published, str) or not published:
+            continue
+        try:
+            stamp = datetime.fromisoformat(published.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if stamp.tzinfo is None:
+            continue
+        candidates.append((stamp, tag))
+    if not candidates:
+        raise ValueError("No published production C1 release found")
+    return max(candidates)[1]
+
+
 def read_observed(folder: Path, start: date = START) -> pd.DataFrame:
     raw = pd.read_csv(folder / OBS, dtype={"date": str})
     if list(raw.columns) != COLS or raw.empty:
