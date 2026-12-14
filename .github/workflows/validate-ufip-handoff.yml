@@ -1,0 +1,97 @@
+name: Test UFIP artifact handoff without live source
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/retry-ufip.yml'
+      - '.github/workflows/update-weekly.yml'
+      - '.github/workflows/validate-ufip-handoff.yml'
+      - 'scripts/ufip_handoff.py'
+      - 'scripts/fetch_ufip.py'
+      - 'a4c_common/ufip.py'
+      - 'tests/test_ufip_handoff.py'
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONPATH: .:scripts
+  TEST_BASELINE_TAG: a4c-v2-shared-test-fixture
+
+jobs:
+  produce-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12.14'
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - run: python -m pip install --disable-pip-version-check -r requirements.lock.txt
+      - name: Produce synthetic UFIP files without a network request
+        run: |
+          python - <<'PY'
+          from datetime import date, timedelta
+          from pathlib import Path
+          import pandas as pd
+          from a4c_common.ufip import expand_daily
+          from scripts.fetch_ufip import default_start
+          today = date.today()
+          start = default_start(today)
+          days = [today - timedelta(days=i) for i in (3, 2, 1)]
+          observed = pd.DataFrame({"date": days, "rotterdam_eur_l": [0.869, 0.855, 0.839]})
+          out = Path("outputs/ufip-live")
+          out.mkdir(parents=True, exist_ok=True)
+          observed.to_csv(out / "rotterdam_gazole_observed.csv", index=False)
+          expand_daily(observed, start, today).to_csv(out / "rotterdam_gazole_daily.csv", index=False)
+          PY
+          python scripts/ufip_handoff.py seal --directory outputs/ufip-live --baseline-tag "$TEST_BASELINE_TAG" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload the same three files as the production retry
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ufip-validated-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            outputs/ufip-live/rotterdam_gazole_observed.csv
+            outputs/ufip-live/rotterdam_gazole_daily.csv
+            outputs/ufip-live/ufip-handoff.json
+          if-no-files-found: error
+          retention-days: 7
+
+  consume-fixture:
+    needs: produce-fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12.14'
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - run: python -m pip install --disable-pip-version-check -r requirements.lock.txt
+      - name: Restore and verify artifact on a separate runner without UFIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test ! -e outputs/ufip/rotterdam_gazole_observed.csv
+          mkdir -p outputs/ufip
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "ufip-validated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --dir outputs/ufip
+          python scripts/ufip_handoff.py verify --directory outputs/ufip --baseline-tag "$TEST_BASELINE_TAG" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          python - <<'PY'
+          import pandas as pd
+          observed = pd.read_csv("outputs/ufip/rotterdam_gazole_observed.csv")
+          assert observed["rotterdam_eur_l"].tolist() == [0.869, 0.855, 0.839]
+          PY
+      - name: Confirm modified artifact is rejected
+        run: |
+          printf '\n' >> outputs/ufip/rotterdam_gazole_observed.csv
+          if python scripts/ufip_handoff.py verify --directory outputs/ufip --baseline-tag "$TEST_BASELINE_TAG" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"; then
+            echo "Corrupted artifact was accepted" >&2
+            exit 1
+          fi

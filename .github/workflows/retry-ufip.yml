@@ -140,6 +140,7 @@ jobs:
               return values.max().date().isoformat() if not values.empty else None
 
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as fh:
+              fh.write(f"baseline_tag={os.environ['BASELINE_TAG']}\n")
               fh.write(f"ready={'true' if decision['ready'] else 'false'}\n")
               fh.write(f"reason={decision['reason']}\n")
               fh.write(f"contract_current={'true' if decision['release_contract_current'] else 'false'}\n")
@@ -156,14 +157,36 @@ jobs:
           print(f"Full C1 rerun required: {decision['ready']} ({decision['reason']})")
           PY
 
+      - name: Seal validated UFIP handoff
+        if: steps.clock.outputs.selected == 'true' && steps.ufip.outputs.ready == 'true' && github.ref_name == github.event.repository.default_branch
+        env:
+          BASELINE_TAG: ${{ steps.ufip.outputs.baseline_tag }}
+        run: |
+          python scripts/ufip_handoff.py seal --directory outputs/ufip-live --baseline-tag "$BASELINE_TAG" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+
+      - name: Preserve validated UFIP handoff before dispatch
+        if: steps.clock.outputs.selected == 'true' && steps.ufip.outputs.ready == 'true' && github.ref_name == github.event.repository.default_branch
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ufip-validated-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            outputs/ufip-live/rotterdam_gazole_observed.csv
+            outputs/ufip-live/rotterdam_gazole_daily.csv
+            outputs/ufip-live/ufip-handoff.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Dispatch full C1 production update
-        if: steps.clock.outputs.selected == 'true' && steps.ufip.outputs.ready == 'true'
+        id: dispatch
+        if: steps.clock.outputs.selected == 'true' && steps.ufip.outputs.ready == 'true' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh workflow run update-weekly.yml \
             --repo FredericP555/carburantscorse1 \
-            --ref "${{ github.event.repository.default_branch }}"
+            --ref "${{ github.event.repository.default_branch }}" \
+            -f ufip_run_id="$GITHUB_RUN_ID" \
+            -f ufip_run_attempt="$GITHUB_RUN_ATTEMPT"
           echo "C1 data or release-contract refresh required; full production update dispatched."
 
       - name: Write retry summary
@@ -176,5 +199,5 @@ jobs:
             echo "- Live UFIP observed through: ${{ steps.ufip.outputs.live_max }}"
             echo "- Release UFIP contract current: ${{ steps.ufip.outputs.contract_current }}"
             echo "- Decision reason: ${{ steps.ufip.outputs.reason }}"
-            echo "- Full C1 rerun dispatched: ${{ steps.ufip.outputs.ready == 'true' }}"
+            echo "- Full C1 rerun dispatched: ${{ steps.dispatch.outcome == 'success' }}"
           } >> "$GITHUB_STEP_SUMMARY"
