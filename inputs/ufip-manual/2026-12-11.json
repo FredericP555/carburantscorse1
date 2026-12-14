@@ -1,0 +1,19 @@
+{
+  "source": "User-supplied UFIP XLSX export",
+  "filename": "ufip-valeurs_2026-11-14_au_2026-12-14.xlsx",
+  "sha256": "472ae0d0e49843963e366862f89a809fdc1085a4d92631d295d99bb825e06ee2",
+  "worksheet": "Worksheet",
+  "header": "GAZOLE (Rotterdam) (€ / litre)",
+  "requested_period": [
+    "2026-11-14",
+    "2026-12-14"
+  ],
+  "observed_period": [
+    "2026-11-16",
+    "2026-12-11"
+  ],
+  "rows": 20,
+  "baseline_tag": "a4c-v2-shared-20261214T061232Z-49224536804",
+  "baseline_observed_sha256": "b8e11a2bb7c809df812ccbb7e6c8b72bb97dba93f61540e1d75e4fe98cbb5866",
+  "note": "Transcribed without transformation from supplied XLSX; latest five rows independently match C1 retry run 49332740737. Historical overlap must match exactly."
+}

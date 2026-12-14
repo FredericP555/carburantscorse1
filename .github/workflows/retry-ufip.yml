@@ -9,6 +9,7 @@ on:
       - scripts/ufip_retry_policy.py
       - scripts/fetch_ufip.py
       - a4c_common/ufip.py
+      - inputs/ufip-manual/2026-12-11.csv
   workflow_dispatch:
 
 permissions:
@@ -113,7 +114,12 @@ jobs:
             --dir outputs/ufip-baseline \
             --clobber
 
-          python scripts/fetch_ufip.py --output-dir outputs/ufip-live
+          # Explicit, dated recovery only for the exact stale release; later releases use live UFIP.
+          if [ "$tag" = "a4c-v2-shared-20261214T061232Z-49224536804" ] && [[ "$(date -u +%F)" < "2026-12-21" ]]; then
+            python scripts/import_ufip_manual_20261211.py --baseline-dir outputs/ufip-baseline --baseline-tag "$tag" --output-dir outputs/ufip-live
+          else
+            python scripts/fetch_ufip.py --output-dir outputs/ufip-live
+          fi
 
           BASELINE_TAG="$tag" python - <<'PY'
           import json

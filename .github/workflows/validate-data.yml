@@ -87,7 +87,21 @@ jobs:
           PY
 
       - name: Fetch the single C1-owned UFIP Rotterdam source
-        run: python scripts/fetch_ufip.py --output-dir outputs/ufip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.head_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$PR_HEAD" = "fix/ufip-manual-2026-12-11" ] && [[ "$(date -u +%F)" < "2026-12-21" ]]; then
+            tag=a4c-v2-shared-20261214T061232Z-49224536804
+            mkdir -p outputs/ufip-baseline
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern rotterdam_gazole_observed.csv --dir outputs/ufip-baseline
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern official_13_20.meta.json --dir outputs/ufip-baseline
+            python scripts/import_ufip_manual_20261211.py --baseline-dir outputs/ufip-baseline --baseline-tag "$tag" --output-dir outputs/ufip
+          else
+            python scripts/fetch_ufip.py --output-dir outputs/ufip
+          fi
 
       - name: Resolve new, unresolved or due Corsica station IDs in workspace
         run: >-
