@@ -1,5 +1,7 @@
 # Observatoire Prix Carburants Corse
 
+> **Documentation commune C1–C2–C3 :** [Architecture, historique et exploitation de l'Observatoire A4C](docs/ARCHITECTURE_A4C.md). Ce document décrit l'architecture actuelle, les phases successives, la coordination UFIP, les procédures de secours et les preuves de validation. Les README et documents méthodologiques propres à chaque dépôt restent applicables à leurs périmètres respectifs.
+
 Dashboard interactif comparant les prix des carburants en Corse aux régions métropolitaines françaises depuis janvier 2022.
 
 **→ [carburantscorse.fr](https://carburantscorse.fr)**
