@@ -78,28 +78,9 @@ jobs:
           release_json=$(gh release list \
             --repo FredericP555/carburantscorse1 \
             --limit 50 \
-            --json tagName,publishedAt)
+            --json tagName,publishedAt,isDraft,isPrerelease)
 
-          latest_today=$(RELEASE_JSON="$release_json" TODAY="$today" python - <<'PY'
-          import json
-          import os
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-
-          items = json.loads(os.environ['RELEASE_JSON'])
-          today = os.environ['TODAY']
-          rows = []
-          for item in items:
-              tag = str(item.get('tagName') or '')
-              published = item.get('publishedAt')
-              if not tag.startswith('a4c-v2-shared-') or not published:
-                  continue
-              local = datetime.fromisoformat(published.replace('Z', '+00:00')).astimezone(ZoneInfo('Europe/Paris'))
-              if local.date().isoformat() == today:
-                  rows.append((published, tag))
-          print(max(rows)[1] if rows else '')
-          PY
-          )
+          latest_today=$(printf '%s' "$release_json" | python scripts/weekly_cycle.py --as-of "$today")
 
           active_update=$(gh run list \
             --repo FredericP555/carburantscorse1 \
@@ -158,14 +139,14 @@ jobs:
           if [ -z "$latest_today" ]; then
             if [ "$active_update" -gt 0 ]; then
               action="wait"
-              reason="no C1 release exists today, but a full production update is already active"
+              reason="no C1 release exists in the current weekly cycle, but a full production update is already active"
             else
               action="full-update"
-              reason="no validated C1 release exists today"
+              reason="no validated C1 release exists in the current weekly cycle"
             fi
           elif [ -n "$business_run" ]; then
             action="none"
-            reason="C1 business success is proven for today's latest release and still matches current repository/Pages content: $latest_today (verifier run $business_run)"
+            reason="C1 business success is proven for this cycle's latest release and still matches current repository/Pages content: $latest_today (verifier run $business_run)"
           elif [ "$active_update" -gt 0 ] || [ "$active_verify" -gt 0 ]; then
             action="wait"
             reason="publication exists but production or end-to-end verification is still active"
@@ -189,7 +170,8 @@ jobs:
         run: |
           gh workflow run update-weekly.yml \
             --repo FredericP555/carburantscorse1 \
-            --ref "${{ github.event.repository.default_branch }}"
+            --ref "${{ github.event.repository.default_branch }}" \
+            -f recovery_only=true
           echo "C1 weekly production dispatched because no validated release exists for the cycle."
 
       - name: Rebuild Pages and re-run C1 business verification
@@ -218,7 +200,7 @@ jobs:
         run: |
           {
             echo '## C1 business-aware weekly watchdog'
-            echo "- Latest C1 release today: ${{ steps.state.outputs.release_today || 'none' }}"
+            echo "- Latest C1 release this cycle: ${{ steps.state.outputs.release_today || 'none' }}"
             echo "- Matching current business-success run: ${{ steps.state.outputs.business_run || 'none' }}"
             echo "- Active full C1 runs: ${{ steps.state.outputs.active_updates || '0' }}"
             echo "- Active C1 business verifiers: ${{ steps.state.outputs.active_verifiers || '0' }}"
