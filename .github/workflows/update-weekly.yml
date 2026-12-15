@@ -145,6 +145,15 @@ jobs:
         if: steps.clock.outputs.run == 'true' && inputs.ufip_run_id == '' && github.ref_name != github.event.repository.default_branch
         run: python scripts/ufip_reference_cycle.py export --output-dir outputs/ufip
 
+      - name: Preserve UFIP collection receipt for incident monitoring
+        if: always() && steps.clock.outputs.run == 'true' && hashFiles('outputs/ufip/ufip-reference-receipt.json') != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ufip-collection-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/ufip/ufip-reference-receipt.json
+          retention-days: 90
+          if-no-files-found: error
+
       - name: Prefetch official annual ZIPs once with retries
         if: steps.clock.outputs.run == 'true'
         shell: bash

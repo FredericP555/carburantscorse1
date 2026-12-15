@@ -133,7 +133,8 @@ jobs:
             python scripts/ufip_reference_cycle.py collect --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --output-dir outputs/ufip-live
           fi
 
-          BASELINE_TAG="$tag" python - <<'PY'
+          cycle_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,publishedAt,isDraft,isPrerelease | python scripts/weekly_cycle.py)
+          BASELINE_TAG="$tag" CYCLE_TAG="$cycle_tag" python - <<'PY'
           import json
           import os
           from datetime import datetime, timedelta
@@ -150,6 +151,9 @@ jobs:
           current_monday = today - timedelta(days=today.weekday())
           week_start = current_monday - timedelta(days=7)
           decision = should_retry_week(baseline, live, week_start, release_meta=release_meta)
+          # A missed official-price publication must be recovered even with no new UFIP.
+          if not os.environ["CYCLE_TAG"]:
+              decision.update(ready=True, reason="weekly_production_missing")
 
           def max_date(df):
               if df.empty or 'date' not in df.columns:
@@ -174,6 +178,15 @@ jobs:
           print(f"Release UFIP contract current: {decision['release_contract_current']}")
           print(f"Full C1 rerun required: {decision['ready']} ({decision['reason']})")
           PY
+
+      - name: Preserve UFIP collection receipt for incident monitoring
+        if: always() && steps.clock.outputs.selected == 'true' && hashFiles('outputs/ufip-live/ufip-reference-receipt.json') != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ufip-collection-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/ufip-live/ufip-reference-receipt.json
+          retention-days: 90
+          if-no-files-found: error
 
       - name: Seal validated UFIP handoff
         if: steps.clock.outputs.selected == 'true' && steps.ufip.outputs.ready == 'true' && github.ref_name == github.event.repository.default_branch
