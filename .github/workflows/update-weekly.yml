@@ -253,6 +253,7 @@ jobs:
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Publish validated C1 V2 shared release
+        id: shared_release
         if: steps.clock.outputs.run == 'true' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,6 +279,7 @@ jobs:
             --title "A4C V2 shared official bundle $(date -u +%Y-%m-%d)" \
             --notes "Bundle C1→C2 V2 validé : prix officiels 13/20, ruptures/fermetures, Rotterdam UFIP, phases de bouclier et registre des enseignes corses, liés par SHA-256." \
             --latest=false
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
             --jq '[.[] | select(.tagName | startswith("a4c-v2-shared-"))] | sort_by(.createdAt) | reverse | .[8:] | .[].tagName' \
@@ -286,6 +288,13 @@ jobs:
                 gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y || \
                   echo "Cleanup skipped for $old_tag"
               done
+
+      - name: Notify C2 of validated C1 release (optional direct synchronization)
+        if: steps.shared_release.outcome == 'success' && steps.shared_release.outputs.tag != '' && github.repository == 'FredericP555/carburantscorse1' && github.ref_name == github.event.repository.default_branch && vars.C2_SYNC_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.C2_DISPATCH_TOKEN }}
+          C1_RELEASE_TAG: ${{ steps.shared_release.outputs.tag }}
+        run: python -m scripts.notify_c2
 
       - name: Upload C1 weekly audit
         if: steps.clock.outputs.run == 'true' && always()
