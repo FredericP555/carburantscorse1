@@ -160,15 +160,13 @@ class AutomaticSeedTests(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 select_release_tag(rows)
 
-    def test_workflow_automatic_seed_is_isolated_and_guarded(self):
+    def test_workflow_manual_reference_is_isolated_and_guarded(self):
         root = Path(__file__).resolve().parents[1]
         text = (root / ".github/workflows/ufip-reference.yml").read_text()
-        self.assertIn('workflows: ["Update fuel observatory weekly"]', text)
-        self.assertIn("types: [completed]", text)
-        self.assertIn("github.event.workflow_run.head_branch == 'main'", text)
-        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", text)
-        self.assertIn("github.event.workflow_run.path == '.github/workflows/update-weekly.yml'", text)
-        self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", text)
+        self.assertNotIn("  workflow_run:", text)
+        self.assertNotIn("  push:", text)
+        self.assertIn("'c1-main-writers'", text)
+        self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.mode || 'seed'", text)
         self.assertIn("github.event_name != 'pull_request' && needs.prepare.outputs.changed == 'true'", text)
         self.assertIn('git push origin "$commit:refs/heads/$REF_BRANCH"', text)

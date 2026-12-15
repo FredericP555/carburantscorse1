@@ -18,14 +18,14 @@ class C1PrProductionPathTests(unittest.TestCase):
         self.assertNotIn("python scripts/validate_candidate.py", self.text)
 
     def test_pr_validation_builds_and_validates_real_shared_bundle(self):
-        self.assertIn("python scripts/fetch_ufip.py --output-dir outputs/ufip", self.text)
+        self.assertIn("python scripts/ufip_reference_cycle.py export --output-dir outputs/ufip", self.text)
         self.assertIn("python scripts/export_shared_c2_snapshot.py", self.text)
         self.assertIn("python scripts/validate_shared_c2_snapshot.py", self.text)
         self.assertIn("PrixCarburants_annuel_", self.text)
 
     def test_production_order_is_preserved(self):
         commands = [
-            "python scripts/fetch_ufip.py --output-dir outputs/ufip",
+            "python scripts/ufip_reference_cycle.py export --output-dir outputs/ufip",
             "python scripts/build_c1_v2_candidate.py",
             "python scripts/promote_c1_v2_candidate.py",
             "python scripts/export_shared_c2_snapshot.py",

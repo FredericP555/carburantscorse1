@@ -8,18 +8,7 @@ on:
       - 'scripts/ufip_reference.py'
       - 'tests/test_ufip_reference.py'
       - 'docs/ufip-reference-v1.md'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ufip-reference.yml'
-      - 'scripts/ufip_reference.py'
-      - 'tests/test_ufip_reference.py'
-  # A release created with GITHUB_TOKEN does not reliably trigger a release event.
-  # Observe completion of the existing production workflow instead.
-  workflow_run:
-    workflows: ["Update fuel observatory weekly"]
-    branches: [main]
-    types: [completed]
+  # No automatic downstream event: production and retry publish before calculation.
   workflow_dispatch:
     inputs:
       mode:
@@ -32,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ufip-reference-v1-${{ github.event_name == 'pull_request' && github.ref || 'writer' }}
+  group: ${{ github.event_name == 'pull_request' && format('ufip-reference-pr-{0}', github.ref) || 'c1-main-writers' }}
   cancel-in-progress: false
 
 env:
@@ -41,14 +30,7 @@ env:
 
 jobs:
   prepare:
-    if: >-
-      github.repository == 'FredericP555/carburantscorse1' &&
-      (github.event_name != 'workflow_run' ||
-       (github.ref == 'refs/heads/main' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.path == '.github/workflows/update-weekly.yml' &&
-        github.event.workflow_run.event == 'workflow_dispatch'))
+    if: github.repository == 'FredericP555/carburantscorse1' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:

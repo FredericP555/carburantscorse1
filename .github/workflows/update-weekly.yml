@@ -13,6 +13,10 @@ on:
         type: string
         required: false
         default: ''
+      recovery_only:
+        description: 'Watchdog recovery; skip if this weekly cycle already has a validated release'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -31,80 +35,32 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
-      - name: Select the 07:07 Europe/Paris slot and avoid a duplicate scheduled publication
-        id: clock
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SCHEDULE: ${{ github.event.schedule }}
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import urllib.request
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-
-          event = os.environ.get('EVENT_NAME')
-          paris = datetime.now(ZoneInfo('Europe/Paris'))
-
-          if event == 'workflow_dispatch':
-              run = True
-          else:
-              offset_hours = int(paris.utcoffset().total_seconds() // 3600)
-              expected_utc_hour = (7 - offset_hours) % 24
-              schedule = os.environ.get('EVENT_SCHEDULE', '')
-              try:
-                  scheduled_hour = int(schedule.split()[1])
-              except Exception:
-                  scheduled_hour = -1
-              run = scheduled_hour == expected_utc_hour
-
-              if run:
-                  try:
-                      req = urllib.request.Request(
-                          f"https://api.github.com/repos/{os.environ['REPOSITORY']}/releases?per_page=20",
-                          headers={
-                              'Accept': 'application/vnd.github+json',
-                              'Authorization': f"Bearer {os.environ['GH_TOKEN']}",
-                              'X-GitHub-Api-Version': '2022-11-28',
-                              'User-Agent': 'A4C-weekly-guard',
-                          },
-                      )
-                      with urllib.request.urlopen(req, timeout=20) as response:
-                          releases = json.load(response)
-
-                      today = paris.date()
-                      already_published = False
-                      for release in releases:
-                          tag = str(release.get('tag_name') or '')
-                          published = release.get('published_at')
-                          if not tag.startswith('a4c-v2-shared-') or not published:
-                              continue
-                          stamp = datetime.fromisoformat(published.replace('Z', '+00:00')).astimezone(ZoneInfo('Europe/Paris'))
-                          if stamp.date() == today:
-                              already_published = True
-                              print(f'Validated C1 release already published today: {tag}')
-                              break
-
-                      if already_published:
-                          run = False
-                  except Exception as exc:
-                      # Reliability first: if the duplicate guard cannot be checked,
-                      # let the scheduled production run rather than miss the update.
-                      print(f'WARNING: duplicate-publication guard unavailable: {exc}')
-
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
-              f.write(f"run={'true' if run else 'false'}\n")
-          print('Run selected:', run)
-          PY
-
-      - name: Checkout triggering ref
-        if: steps.clock.outputs.run == 'true'
+      - name: Checkout current triggering branch after acquiring writer lock
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.ref_name }}
           fetch-depth: 0
+
+      - name: Select the 07:07 Europe/Paris slot and recheck delayed watchdog recovery
+        id: clock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVERY_ONLY: ${{ inputs.recovery_only }}
+          UFIP_RUN_ID: ${{ inputs.ufip_run_id }}
+          UFIP_RUN_ATTEMPT: ${{ inputs.ufip_run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$RECOVERY_ONLY" = true ]; then
+            test -z "$UFIP_RUN_ID" && test -z "$UFIP_RUN_ATTEMPT"
+            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,publishedAt,isDraft,isPrerelease | python scripts/weekly_cycle.py)
+            if [ -n "$tag" ]; then
+              echo "Watchdog recovery no longer needed: $tag already belongs to this weekly cycle."
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
       - name: Capture writer base SHA
         if: steps.clock.outputs.run == 'true'
@@ -133,43 +89,6 @@ jobs:
       - name: Verify recovered historical editorial method
         if: steps.clock.outputs.run == 'true'
         run: python scripts/validate_editorial_history.py
-
-      - name: Prefetch official annual ZIPs once with retries
-        if: steps.clock.outputs.run == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .cache/official-fuel
-          current_year=$(python -c "from datetime import date; print(date.today().year)")
-          previous_year=$((current_year-1))
-          for year in "$previous_year" "$current_year"; do
-            if [ "$year" = "$current_year" ]; then
-              url="https://donnees.roulez-eco.fr/opendata/annee"
-            else
-              url="https://donnees.roulez-eco.fr/opendata/annee/$year"
-            fi
-            out=".cache/official-fuel/PrixCarburants_annuel_${year}.zip"
-            tmp="${out}.tmp"
-            curl --fail --location \
-              --retry 5 --retry-delay 5 --retry-all-errors \
-              --connect-timeout 30 --max-time 600 \
-              --user-agent "A4C-observatoire/2.0" \
-              "$url" -o "$tmp"
-            mv "$tmp" "$out"
-          done
-          python - <<'PY'
-          import io, zipfile
-          from datetime import date
-          from pathlib import Path
-          current=date.today().year
-          for year in (current-1,current):
-              p=Path(f'.cache/official-fuel/PrixCarburants_annuel_{year}.zip')
-              raw=p.read_bytes()
-              with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                  if not any(n.lower().endswith('.xml') for n in zf.namelist()):
-                      raise SystemExit(f'Official ZIP {year} contains no XML')
-              print(f'Validated official ZIP {year}: {len(raw):,} bytes')
-          PY
 
       - name: Validate optional UFIP handoff inputs
         if: steps.clock.outputs.run == 'true'
@@ -211,11 +130,57 @@ jobs:
           gh run download "$UFIP_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --name "ufip-validated-$UFIP_RUN_ID-$UFIP_RUN_ATTEMPT" --dir outputs/ufip
           python scripts/ufip_handoff.py verify --directory outputs/ufip --baseline-tag "$tag" --run-id "$UFIP_RUN_ID" --attempt "$UFIP_RUN_ATTEMPT"
-          echo "Validated UFIP snapshot restored; no second UFIP request."
+          python scripts/ufip_reference_cycle.py export --output-dir outputs/ufip-reference-check
+          for name in rotterdam_gazole_observed.csv rotterdam_gazole_daily.csv; do
+            cmp "outputs/ufip/$name" "outputs/ufip-reference-check/$name"
+          done
+          cp outputs/ufip-reference-check/ufip-reference-receipt.json outputs/ufip/
+          echo "Validated UFIP snapshot restored from the published reference; no second UFIP request."
 
-      - name: Fetch the single C1-owned UFIP Rotterdam source
-        if: steps.clock.outputs.run == 'true' && inputs.ufip_run_id == ''
-        run: python scripts/fetch_ufip.py --output-dir outputs/ufip
+      - name: Collect and publish the independent UFIP reference before C1 calculation
+        if: steps.clock.outputs.run == 'true' && inputs.ufip_run_id == '' && github.ref_name == github.event.repository.default_branch
+        run: python scripts/ufip_reference_cycle.py collect --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --output-dir outputs/ufip
+
+      - name: Read-only reference export for non-production branch
+        if: steps.clock.outputs.run == 'true' && inputs.ufip_run_id == '' && github.ref_name != github.event.repository.default_branch
+        run: python scripts/ufip_reference_cycle.py export --output-dir outputs/ufip
+
+      - name: Prefetch official annual ZIPs once with retries
+        if: steps.clock.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/official-fuel
+          current_year=$(python -c "from datetime import date; print(date.today().year)")
+          previous_year=$((current_year-1))
+          for year in "$previous_year" "$current_year"; do
+            if [ "$year" = "$current_year" ]; then
+              url="https://donnees.roulez-eco.fr/opendata/annee"
+            else
+              url="https://donnees.roulez-eco.fr/opendata/annee/$year"
+            fi
+            out=".cache/official-fuel/PrixCarburants_annuel_${year}.zip"
+            tmp="${out}.tmp"
+            curl --fail --location \
+              --retry 5 --retry-delay 5 --retry-all-errors \
+              --connect-timeout 30 --max-time 600 \
+              --user-agent "A4C-observatoire/2.0" \
+              "$url" -o "$tmp"
+            mv "$tmp" "$out"
+          done
+          python - <<'PY'
+          import io, zipfile
+          from datetime import date
+          from pathlib import Path
+          current=date.today().year
+          for year in (current-1,current):
+              p=Path(f'.cache/official-fuel/PrixCarburants_annuel_{year}.zip')
+              raw=p.read_bytes()
+              with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                  if not any(n.lower().endswith('.xml') for n in zf.namelist()):
+                      raise SystemExit(f'Official ZIP {year} contains no XML')
+              print(f'Validated official ZIP {year}: {len(raw):,} bytes')
+          PY
 
       - name: Resolve only new or unresolved Corsica station IDs
         if: steps.clock.outputs.run == 'true'
@@ -324,6 +289,7 @@ jobs:
             outputs/c1-exclusions.csv.gz
             outputs/c1-exclusions.json
             outputs/shared/official_13_20.meta.json
+            outputs/ufip/ufip-reference-receipt.json
             config/corse_station_brands.json
           retention-days: 90
 
