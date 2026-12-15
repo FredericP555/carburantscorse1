@@ -32,6 +32,15 @@ DEFAULT_ATTEMPTS = 4
 DEFAULT_DELAY_SECONDS = 5
 
 
+class UfipDownloadError(RuntimeError):
+    """Retry exhaustion, retaining all original causes for strict fallback classification."""
+    def __init__(self, causes):
+        self.causes = tuple(causes)
+        details = [f"attempt {i}: {type(exc).__name__}: {exc}"
+                   for i, exc in enumerate(self.causes, 1)]
+        super().__init__(f"UFIP download failed after {len(self.causes)} attempts; " + " | ".join(details))
+
+
 def parse_iso(raw: str) -> date:
     return date.fromisoformat(raw)
 
@@ -54,17 +63,15 @@ def fetch_rotterdam_with_retries(
     """Retry only known source/transport/parse failures; never weaken semantic validation."""
     if attempts < 1:
         raise ValueError("attempts must be >= 1")
-    errors: list[str] = []
+    errors: list[Exception] = []
     transient = (RuntimeError, ValueError, requests.RequestException)
     for attempt in range(1, attempts + 1):
         try:
             return fetcher(start_date, end_date)
         except transient as exc:
-            errors.append(f"attempt {attempt}: {type(exc).__name__}: {exc}")
+            errors.append(exc)
             if attempt >= attempts:
-                raise RuntimeError(
-                    f"UFIP download failed after {attempts} attempts; " + " | ".join(errors)
-                ) from exc
+                raise UfipDownloadError(errors) from exc
             wait = max(0, delay_seconds) * attempt
             print(
                 f"WARNING: transient UFIP fetch failure on attempt {attempt}/{attempts}: {exc}; "

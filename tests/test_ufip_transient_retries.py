@@ -5,7 +5,8 @@ import unittest
 
 import pandas as pd
 
-from scripts.fetch_ufip import fetch_rotterdam_with_retries
+from scripts.fetch_ufip import fetch_rotterdam_with_retries, UfipDownloadError
+import requests
 
 
 class UfipTransientRetryTests(unittest.TestCase):
@@ -49,6 +50,17 @@ class UfipTransientRetryTests(unittest.TestCase):
                 sleeper=lambda _seconds: None,
             )
         self.assertEqual(len(calls), 3)
+
+    def test_exhaustion_preserves_all_original_errors(self):
+        failures=[requests.Timeout("first"),ValueError("invalid"),requests.ConnectionError("last")]
+        def fetcher(*args):
+            raise failures.pop(0)
+        expected=tuple(failures)
+        with self.assertRaises(UfipDownloadError) as ctx:
+            fetch_rotterdam_with_retries(date(2026,1,1),date(2026,9,8),attempts=3,
+                                         fetcher=fetcher,sleeper=lambda _:None)
+        self.assertEqual(ctx.exception.causes,expected)
+        self.assertIs(ctx.exception.__cause__,expected[-1])
 
     def test_success_does_not_sleep_or_refetch(self):
         calls = []

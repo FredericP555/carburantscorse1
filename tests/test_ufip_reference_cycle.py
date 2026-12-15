@@ -1,6 +1,8 @@
 import tempfile
 from pathlib import Path
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
+import requests
+from scripts.fetch_ufip import UfipDownloadError
 import json
 import unittest
 from unittest.mock import patch
@@ -62,7 +64,51 @@ class ReferenceCycleTests(unittest.TestCase):
             receipt=c.execute("collect",self.repo,self.out,"123/1")
             fetch.assert_called_once()
         self.assertEqual(receipt["reference_commit"],self.parent)
+        self.assertEqual(receipt["collection_status"],"no_new_observations")
+        self.assertNotIn("collection_error",receipt)
         self.assertEqual(c.head(self.repo),self.parent)
+
+    def test_temporary_failure_uses_validated_reference_and_flags_incident(self):
+        now=datetime(2026,6,13,7,tzinfo=timezone.utc) # target June 12, lag 9
+        failure=UfipDownloadError([requests.Timeout("timeout")]*4)
+        with patch("scripts.ufip_reference.fetch_rotterdam_with_retries",side_effect=failure), patch.object(c,"datetime") as clock:
+            clock.now.return_value=now
+            receipt=c.execute("collect",self.repo,self.out,"123/1")
+        self.assertEqual(receipt["collection_status"],"technical_fallback")
+        self.assertEqual(receipt["reference_commit"],self.parent)
+        self.assertEqual(receipt["last_observed"],"2026-06-03")
+        self.assertIn("failed after 4 attempts",receipt["collection_error"])
+        self.assertEqual(json.loads((self.out/"ufip-reference-receipt.json").read_text()),receipt)
+        self.assertEqual(c.head(self.repo),self.parent)
+        daily=pd.read_csv(self.out/ref.DAILY)
+        self.assertFalse(bool(daily.iloc[-1].rotterdam_observed))
+        self.assertTrue(bool(daily.iloc[-1].rotterdam_carried))
+        self.assertEqual(len(pd.read_csv(self.out/ref.OBS)),len(self.frame))
+
+    def test_fallback_boundary_and_nontechnical_errors(self):
+        last=date(2026,6,3)
+        ok=UfipDownloadError([requests.ConnectionError("offline"),RuntimeError(c.MISSING_SECTION)])
+        self.assertTrue(c.technical_fallback_allowed(ok,last,last+timedelta(days=10)))
+        self.assertFalse(c.technical_fallback_allowed(ok,last,last+timedelta(days=11)))
+        self.assertFalse(c.technical_fallback_allowed(ok,last,last-timedelta(days=1)))
+        for error in (ValueError("Invalid unit"), RuntimeError("UFIP source contract changed: Rotterdam unit is no longer EUR/litre"), requests.exceptions.SSLError("cert"), RuntimeError("unknown")):
+            mixed=UfipDownloadError([requests.Timeout("timeout"),error])
+            self.assertFalse(c.technical_fallback_allowed(mixed,last,last+timedelta(days=9)))
+            with self.subTest(error=error), patch("scripts.ufip_reference.fetch_rotterdam_with_retries",side_effect=mixed), patch.object(c,"datetime") as clock:
+                clock.now.return_value=datetime(2026,6,13,7,tzinfo=timezone.utc)
+                with self.assertRaises(UfipDownloadError):
+                    c.execute("collect",self.repo,self.out,"123/1")
+        self.assertEqual(c.head(self.repo),self.parent)
+        self.assertFalse((self.out/ref.OBS).exists())
+
+    def test_http_and_exact_missing_contract_classification(self):
+        for status,expected in [(429,True),(503,True),(404,False),(403,False)]:
+            response=requests.Response()
+            response.status_code=status
+            self.assertEqual(c.temporary_error(requests.HTTPError(response=response)),expected)
+        self.assertTrue(c.temporary_error(RuntimeError(c.MISSING_SECTION)))
+        self.assertTrue(c.temporary_error(RuntimeError(f"UFIP source contract unavailable after browser-header retry; first={c.MISSING_SECTION}; retry={c.MISSING_SECTION}")))
+        self.assertFalse(c.temporary_error(RuntimeError(f"UFIP source contract unavailable after browser-header retry; first=wrong unit; retry={c.MISSING_SECTION}")))
 
     def test_bad_history_and_failed_fetch_do_not_publish(self):
         bad=self.frame.copy()
