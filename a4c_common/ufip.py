@@ -8,10 +8,14 @@ silently consumed under the same column name.
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import math
 import re
+import sys
 from datetime import date
+from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
@@ -52,6 +56,108 @@ def validate_ufip_source_contract(raw_html: str) -> None:
         raise RuntimeError("UFIP source contract changed: 5-day moving-average label not found")
 
 
+
+def _diagnostic_url(url: str | None) -> str | None:
+    """Expose only known public UFIP routes, never credentials, queries or arbitrary paths."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http") or parts.hostname != "valeurs.ufip.fr":
+        return "[other origin]"
+    if parts.path in ("/datas/custom", "/datas/tab"):
+        path = parts.path
+    elif parts.path.startswith("/cdn-cgi/"):
+        path = "/cdn-cgi/[redacted]"
+    else:
+        path = "/[other path]"
+    return f"{parts.scheme}://valeurs.ufip.fr{path}"
+
+
+def _log_ufip_http_response(response, stage: str) -> None:
+    """Emit bounded metadata and fixed indicators, not HTML, cookies, tokens or headers.
+
+    Diagnostic failures must not change the existing request, validation or retry behavior.
+    A positive challenge indicator is evidence, not permission to accept a response.
+    """
+    try:
+        headers = getattr(response, "headers", {})
+        mime = headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        known_mimes = {
+            "text/html", "application/xhtml+xml", "text/plain", "application/json",
+            "application/octet-stream", "application/zip", "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }
+        raw = getattr(response, "content", None)
+        is_zip = isinstance(raw, bytes) and raw.startswith(b"PK")
+        history = getattr(response, "history", ())
+        elapsed = getattr(response, "elapsed", None)
+        record = {
+            "stage": stage,
+            "http_status": getattr(response, "status_code", None),
+            "final_url": _diagnostic_url(getattr(response, "url", None)),
+            "redirect_count": len(history),
+            "redirects": [
+                {"status": item.status_code, "url": _diagnostic_url(item.url)}
+                for item in history[:10]
+            ],
+            "content_type": mime if mime in known_mimes else ("other" if mime else None),
+            "body_bytes": len(raw) if isinstance(raw, bytes) else None,
+            "body_sha256": hashlib.sha256(raw).hexdigest() if isinstance(raw, bytes) else None,
+            "elapsed_ms": round(elapsed.total_seconds() * 1000) if elapsed is not None else None,
+            "zip_signature": is_zip,
+            "cloudflare_server": headers.get("Server", "").strip().lower() == "cloudflare",
+            "cf_ray_present": bool(headers.get("CF-Ray")),
+            "cf_mitigated_challenge": headers.get("CF-Mitigated", "").strip().lower() == "challenge",
+        }
+        # The form is HTML. A refused export can also be HTML with status 200.
+        if not is_zip and (stage.startswith("form_") or mime in (
+            "text/html", "application/xhtml+xml", "text/plain", "application/json"
+        ) or (isinstance(raw, bytes) and raw.lstrip().startswith(b"<"))):
+            html = response.text
+            soup = BeautifulSoup(html, "html.parser")
+            folded = " ".join(soup.get_text(" ", strip=True).replace("\xa0", " ").split())
+            folded = folded.casefold().replace("–", "-").replace("—", "-")
+            title = soup.title.get_text(" ", strip=True).casefold() if soup.title else ""
+            html_folded = html.casefold()
+            challenge_text = any(phrase in folded for phrase in (
+                "just a moment", "one moment, please",
+                "please wait while your request is being verified",
+                "checking your browser", "verify you are human",
+                "enable javascript and cookies to continue",
+                "vérification de votre navigateur", "vérifiez que vous êtes humain",
+            ))
+            challenge_title = any(phrase in title for phrase in (
+                "just a moment", "one moment, please", "attention required",
+                "verify you are human",
+            ))
+            token = soup.select_one('input[name="ufp_token"]')
+            record["html"] = {
+                "title_kind": (
+                    "ufip_custom_form" if "ufip" in title and "période personnalisée" in title
+                    else "challenge" if challenge_title
+                    else "other" if title else "absent"
+                ),
+                "rotterdam_label": "cotations rotterdam" in folded,
+                "eur_per_litre_label": any(label in folded for label in (
+                    "€ /litre", "€/litre", "€ / litre", "eur/litre", "eur / litre"
+                )),
+                "thomson_reuters_label": "thomson-reuters" in folded or "thomson reuters" in folded,
+                "five_day_average_label": bool(re.search(r"moyennes?\s+mobiles?\s+sur\s+5\s+jours", folded)),
+                "token_field_present": token is not None,
+                "token_value_present": token is not None and bool(token.get("value")),
+                "gazole_field_present": soup.select_one('input[name="cotations[gazole]"]') is not None,
+                "challenge_text": challenge_text,
+                "cloudflare_challenge_markup": "/cdn-cgi/challenge-platform/" in html_folded or "cf-chl-" in html_folded,
+                "access_denied_text": any(phrase in folded for phrase in (
+                    "access denied", "request blocked", "forbidden", "accès refusé",
+                )),
+            }
+        print("UFIP_HTTP_DIAGNOSTIC " + json.dumps(record, sort_keys=True), file=sys.stderr, flush=True)
+    except Exception:
+        # In particular, never dump an exception containing a raw URL or response.
+        print("UFIP_HTTP_DIAGNOSTIC unavailable", file=sys.stderr, flush=True)
+
+
 def _fetch_validated_contract_page(session, *, timeout: int = 90):
     """Fetch the documented UFIP form and retry once if a minimal edge-page variant is served.
 
@@ -60,6 +166,7 @@ def _fetch_validated_contract_page(session, *, timeout: int = 90):
     EUR/litre, Thomson-Reuters and 5-day moving-average wording before any export is accepted.
     """
     first = session.get(UFIP_CUSTOM_URL, timeout=timeout)
+    _log_ufip_http_response(first, "form_initial")
     first.raise_for_status()
     try:
         validate_ufip_source_contract(first.text)
@@ -75,6 +182,7 @@ def _fetch_validated_contract_page(session, *, timeout: int = 90):
                 "Pragma": "no-cache",
             },
         )
+        _log_ufip_http_response(retry, "form_browser_header_retry")
         retry.raise_for_status()
         try:
             validate_ufip_source_contract(retry.text)
@@ -163,6 +271,7 @@ def fetch_rotterdam_gazole(
             "cotations[gazole]": "on",
         }
         response = s.post(UFIP_CUSTOM_URL, data=payload, timeout=timeout, allow_redirects=True)
+        _log_ufip_http_response(response, "export_post")
         response.raise_for_status()
         frame = parse_rotterdam_gazole_xlsx(response.content)
         if not frame.empty:
