@@ -1,6 +1,6 @@
 {
   "schema": "a4c-corsica-station-brands-v2",
-  "generated_at": "2026-12-14T06:08:12.335656+00:00",
+  "generated_at": "2026-12-21T06:11:30.219451+00:00",
   "source": {
     "station_ids": "official annual fuel-price stock already used by the A4C update",
     "enseigne": "official prix-carburants.gouv.fr station detail HTML",
@@ -28,8 +28,8 @@
     "traditionnel": 123
   },
   "detail_counts_current": {
-    "major_tradi": 60,
-    "marque_tradi": 63
+    "major_tradi": 61,
+    "marque_tradi": 62
   },
   "stations": {
     "20000002": {
@@ -311,10 +311,12 @@
       "detail": "major_tradi",
       "classification_source": "auto",
       "brand_source": "officiel",
-      "active": false,
+      "active": true,
       "first_seen": "2026-08-19",
-      "last_seen": "2026-08-19",
-      "verified_at": "2026-08-19T12:19:15.155041+00:00"
+      "last_seen": "2026-12-21",
+      "verified_at": "2026-12-21T06:11:30.219451+00:00",
+      "brand_valid_from": "2026-08-19",
+      "brand_history": []
     },
     "20131001": {
       "enseigne": "VITO",
@@ -1256,7 +1258,7 @@
       "detail": "marque_tradi",
       "classification_source": "auto",
       "brand_source": "officiel",
-      "active": true,
+      "active": false,
       "first_seen": "2026-08-19",
       "last_seen": "2026-11-09",
       "verified_at": "2026-11-09T06:08:23.073965+00:00",
