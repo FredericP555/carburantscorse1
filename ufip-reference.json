@@ -1,15 +1,15 @@
 {
   "schema": "a4c-ufip-reference-v1",
   "branch": "ufip-reference-v1",
-  "previous_commit": null,
+  "previous_commit": "5417a5eabc701fa5ba4940a020a9bf77d397ae82",
   "source": {
-    "kind": "c1-release",
-    "tag": "a4c-v2-shared-20261214T214817Z-49400166484"
+    "kind": "ufip-live",
+    "run": "50844055415/1"
   },
   "first_observed": "2026-01-01",
-  "last_observed": "2026-12-11",
-  "observation_count": 247,
-  "calendar_through": "2026-12-14",
+  "last_observed": "2026-12-18",
+  "observation_count": 252,
+  "calendar_through": "2026-12-21",
   "rotterdam": {
     "provider": "UFIP / Energies et Mobilites",
     "reference_source": "Thomson-Reuters",
@@ -20,9 +20,9 @@
     "download_owner": "FredericP555/carburantscorse1",
     "single_download": true,
     "observed_asset": "rotterdam_gazole_observed.csv",
-    "observed_sha256": "915f6ad40bcc222947c1b79866826c67155af4ac7413bda7f16a6cbf66376ad5",
+    "observed_sha256": "287fbc79ee09f0d0d8ae8637f8836c694c8283d8337fb894589a501a37155153",
     "daily_asset": "rotterdam_gazole_daily.csv",
-    "daily_sha256": "4360121c0a13f1dff0f8dfdffa1a057ea7c63343a4bd113e466e1a6f4a788d59",
+    "daily_sha256": "5db56694488f9d3bab9b73cfd561a89f5fd7cd7db66570c5874d50bf3b9dd476",
     "value_column": "rotterdam_eur_l",
     "corsica_calibration": {
       "status": "candidate_2026_inactive",
